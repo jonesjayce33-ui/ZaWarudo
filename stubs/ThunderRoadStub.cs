@@ -17,7 +17,15 @@ namespace ThunderRoad
     public class PhysicBody { public Rigidbody rigidBody; }
     public class RagdollPart : ThunderBehaviour { public PhysicBody physicBody; }
     public class RagdollHand : RagdollPart { }
-    public class Ragdoll : ThunderBehaviour { public bool isGrabbed, isTkGrabbed; public List<RagdollPart> parts; }
+    public class Ragdoll : ThunderBehaviour
+    {
+        public enum State { Inert = 0, Destabilized = 1, Frozen = 2, Standing = 3, Kinematic = 4, NoPhysic = 5, Disabled = 6 }
+        public bool isGrabbed, isTkGrabbed;
+        public List<RagdollPart> parts;
+        public void SetState(State newState) { }
+    }
+    public struct DamageStruct { public RagdollPart hitRagdollPart; }
+    public class CollisionInstance { public Vector3 impactVelocity; public Vector3 contactPoint; public DamageStruct damageStruct; }
     public class Locomotion : ThunderBehaviour { public PhysicBody physicBody; }
     public class BrainData : CatalogData { public bool isActive; }
     public class Brain : ThunderBehaviour
@@ -44,6 +52,8 @@ namespace ThunderRoad
         public RagdollHand handRight;
         public CreatureData data;
         public bool isPlayer, isKilled, loaded;
+        public delegate void DamageEvent(CollisionInstance collisionInstance, EventTime eventTime);
+        public event DamageEvent OnDamageEvent;
     }
     public class Player : ThunderBehaviour { public static Player local; public Creature creature; }
     public class PlayerControl : ThunderBehaviour

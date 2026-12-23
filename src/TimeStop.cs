@@ -21,6 +21,13 @@ namespace ZaWarudo
         private readonly Dictionary<Item, Frozen> items = new Dictionary<Item, Frozen>();
         private bool stopped, comboHeld;
 
+        // Knockback stored while time is stopped. Raise Strength for bigger launches.
+        private const float Strength = 1f, MaxSpeed = 12f;
+        private class Push { public Vector3 velocity; public RagdollPart part; }
+        private readonly Dictionary<Creature, Push> pushes = new Dictionary<Creature, Push>();
+        private readonly Dictionary<Creature, Creature.DamageEvent> hooks = new Dictionary<Creature, Creature.DamageEvent>();
+        private readonly List<KeyValuePair<Creature, Push>> pending = new List<KeyValuePair<Creature, Push>>();
+
         public override void ScriptEnable()
         {
             base.ScriptEnable();
@@ -38,6 +45,9 @@ namespace ZaWarudo
         private void OnLevelUnload(LevelData levelData, LevelData.Mode mode, EventTime eventTime)
         {
             stopped = false;
+            Unhook();
+            pushes.Clear();
+            pending.Clear();
             creatures.Clear();
             items.Clear();
         }
@@ -64,6 +74,13 @@ namespace ZaWarudo
         public override void ScriptFixedUpdate()
         {
             base.ScriptFixedUpdate();
+            // Applied one physics step after resuming, once the enemy is active again.
+            if (!stopped && pending.Count > 0)
+            {
+                foreach (var pair in pending)
+                    try { Launch(pair.Key, pair.Value); } catch (Exception e) { Debug.LogException(e); }
+                pending.Clear();
+            }
             if (!stopped || Player.local == null || Player.local.creature == null) return;
 
             if (Creature.allActive != null)
@@ -95,6 +112,7 @@ namespace ZaWarudo
             {
                 f = new Frozen();
                 creatures.Add(c, f);
+                Hook(c);
                 if (c.brain != null && c.brain.instance != null && c.brain.instance.isActive)
                 {
                     c.brain.Stop();
@@ -115,6 +133,42 @@ namespace ZaWarudo
             if (mover != null && !mover.isKinematic) mover.velocity = Vector3.zero;
             foreach (var part in c.ragdoll.parts)
                 if (part != null && part.physicBody != null) Hold(f, part.physicBody.rigidBody);
+        }
+
+        private void Hook(Creature c)
+        {
+            if (hooks.ContainsKey(c)) return;
+            Creature.DamageEvent handler = (hit, time) =>
+            {
+                if (!stopped || time != EventTime.OnEnd || hit == null || Player.local == null) return;
+                // Push away from the player, as hard as the blow landed.
+                var direction = (hit.contactPoint - Player.local.creature.transform.position).normalized;
+                if (!pushes.TryGetValue(c, out var push)) { push = new Push(); pushes.Add(c, push); }
+                push.velocity = Vector3.ClampMagnitude(push.velocity + direction * hit.impactVelocity.magnitude * Strength, MaxSpeed);
+                if (hit.damageStruct.hitRagdollPart != null) push.part = hit.damageStruct.hitRagdollPart;
+            };
+            c.OnDamageEvent += handler;
+            hooks.Add(c, handler);
+        }
+
+        private void Unhook()
+        {
+            foreach (var pair in hooks) if (pair.Key != null) pair.Key.OnDamageEvent -= pair.Value;
+            hooks.Clear();
+        }
+
+        private static void Launch(Creature c, Push push)
+        {
+            if (c == null || c.ragdoll == null || !c.gameObject.activeInHierarchy) return;
+            if (!c.isKilled) c.ragdoll.SetState(Ragdoll.State.Destabilized);
+            foreach (var part in c.ragdoll.parts)
+            {
+                if (part == null || part.physicBody == null) continue;
+                var body = part.physicBody.rigidBody;
+                if (body == null || body.isKinematic) continue;
+                // The part that was hit gets the full push, the rest follow at half.
+                body.AddForce(push.velocity * (part == push.part ? 1f : 0.5f), ForceMode.VelocityChange);
+            }
         }
 
         private void FreezeItem(Item item)
@@ -193,6 +247,9 @@ namespace ZaWarudo
             foreach (var f in items.Values)
                 try { Thaw(f, true); } catch (Exception e) { Debug.LogException(e); }
 
+            pending.AddRange(pushes);
+            pushes.Clear();
+            Unhook();
             creatures.Clear();
             items.Clear();
             Debug.Log("[ZaWarudo] time resumed");
