@@ -20,6 +20,7 @@ namespace ZaWarudo
         private readonly Dictionary<Creature, Frozen> creatures = new Dictionary<Creature, Frozen>();
         private readonly Dictionary<Item, Frozen> items = new Dictionary<Item, Frozen>();
         private bool stopped, comboHeld;
+        internal static TimeStopScript Instance;
 
         // Knockback stored while time is stopped. Raise Strength for bigger launches.
         private const float Strength = 1f, MaxSpeed = 12f;
@@ -31,6 +32,7 @@ namespace ZaWarudo
         public override void ScriptEnable()
         {
             base.ScriptEnable();
+            Instance = this;
             EventManager.onLevelUnload += OnLevelUnload;
             Debug.Log("[ZaWarudo] loaded");
         }
@@ -39,6 +41,7 @@ namespace ZaWarudo
         {
             EventManager.onLevelUnload -= OnLevelUnload;
             Resume();
+            Instance = null;
             base.ScriptDisable();
         }
 
@@ -60,14 +63,17 @@ namespace ZaWarudo
             if (right == null || left == null) return;
 
             bool combo = right.alternateUsePressed && left.alternateUsePressed;
-            if (combo && !comboHeld)
-            {
-                if (stopped) Resume();
-                else { stopped = true; Debug.Log("[ZaWarudo] time stopped"); }
-                right.HapticShort(1f);
-                left.HapticShort(1f);
-            }
+            if (combo && !comboHeld) Toggle();
             comboHeld = combo;
+        }
+
+        // Used by both the two-button control and the spell wheel.
+        internal void Toggle()
+        {
+            if (stopped) Resume();
+            else { stopped = true; Debug.Log("[ZaWarudo] time stopped"); }
+            PlayerControl.GetHand(Side.Right)?.HapticShort(1f);
+            PlayerControl.GetHand(Side.Left)?.HapticShort(1f);
         }
 
         // Runs every physics step, so new spawns and newly thrown objects freeze too.
