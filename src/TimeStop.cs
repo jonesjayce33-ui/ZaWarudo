@@ -79,11 +79,23 @@ namespace ZaWarudo
         {
             if (c == null || c.isPlayer || c.ragdoll == null || !c.loaded) return;
 
+            // Never hold a corpse: release it where it is and let the game's physics take over.
+            if (c.isKilled)
+            {
+                if (creatures.TryGetValue(c, out var dead))
+                {
+                    RestoreAnimators(dead);
+                    Thaw(dead, false);
+                    creatures.Remove(c);
+                }
+                return;
+            }
+
             if (!creatures.TryGetValue(c, out var f))
             {
                 f = new Frozen();
                 creatures.Add(c, f);
-                if (!c.isKilled && c.brain != null && c.brain.instance != null && c.brain.instance.isActive)
+                if (c.brain != null && c.brain.instance != null && c.brain.instance.isActive)
                 {
                     c.brain.Stop();
                     f.brainStopped = true;
@@ -97,9 +109,10 @@ namespace ZaWarudo
             foreach (var a in f.animators.Keys) if (a != null) a.speed = 0f;
 
             // Let the player drag a frozen enemy.
-            if (c.ragdoll.isGrabbed || c.ragdoll.isTkGrabbed) { Thaw(f); return; }
+            if (c.ragdoll.isGrabbed || c.ragdoll.isTkGrabbed) { Thaw(f, false); return; }
 
-            if (c.locomotion != null && c.locomotion.physicBody != null) Hold(f, c.locomotion.physicBody.rigidBody);
+            var mover = c.locomotion != null && c.locomotion.physicBody != null ? c.locomotion.physicBody.rigidBody : null;
+            if (mover != null && !mover.isKinematic) mover.velocity = Vector3.zero;
             foreach (var part in c.ragdoll.parts)
                 if (part != null && part.physicBody != null) Hold(f, part.physicBody.rigidBody);
         }
@@ -112,15 +125,23 @@ namespace ZaWarudo
             bool playerHolds = item.handlers != null &&
                 (item.handlers.Contains(player.handLeft) || item.handlers.Contains(player.handRight));
 
-            // Leave held, holstered and telekinesis-grabbed items alone.
-            if (playerHolds || item.holder != null || item.isTelekinesisGrabbed)
+            // Leave held (by anyone), holstered and telekinesis-grabbed items alone.
+            bool npcHolds = !playerHolds && item.handlers != null && item.handlers.Count > 0;
+            if (playerHolds || npcHolds || item.holder != null || item.isTelekinesisGrabbed)
             {
-                if (items.TryGetValue(item, out var held)) { Thaw(held); items.Remove(item); }
+                if (items.TryGetValue(item, out var held)) { Thaw(held, false); items.Remove(item); }
                 return;
             }
 
-            if (!items.TryGetValue(item, out var f)) { f = new Frozen(); items.Add(item, f); }
-            Hold(f, item.physicBody.rigidBody);
+            var body = item.physicBody.rigidBody;
+            if (body == null) return;
+            if (!items.TryGetValue(item, out var f))
+            {
+                if (body.isKinematic) return; // already fixed in place by the game
+                f = new Frozen();
+                items.Add(item, f);
+            }
+            Hold(f, body);
         }
 
         private static void Hold(Frozen f, Rigidbody body)
@@ -131,7 +152,7 @@ namespace ZaWarudo
             body.isKinematic = true;
         }
 
-        private static void Thaw(Frozen f)
+        private static void Thaw(Frozen f, bool keepMomentum)
         {
             foreach (var pair in f.bodies)
             {
@@ -139,10 +160,16 @@ namespace ZaWarudo
                 if (body == null) continue;
                 body.isKinematic = pair.Value.kinematic;
                 if (body.isKinematic) continue;
-                body.velocity = pair.Value.velocity;
-                body.angularVelocity = pair.Value.angular;
+                body.velocity = keepMomentum ? pair.Value.velocity : Vector3.zero;
+                body.angularVelocity = keepMomentum ? pair.Value.angular : Vector3.zero;
+                body.WakeUp(); // a sleeping body would hang in mid-air
             }
             f.bodies.Clear();
+        }
+
+        private static void RestoreAnimators(Frozen f)
+        {
+            foreach (var a in f.animators) if (a.Key != null) a.Key.speed = a.Value;
         }
 
         private void Resume()
@@ -155,22 +182,16 @@ namespace ZaWarudo
                 if (c == null) continue;
                 try
                 {
-                    foreach (var a in pair.Value.animators) if (a.Key != null) a.Key.speed = a.Value;
-                    Thaw(pair.Value);
-                    if (c.isKilled)
-                    {
-                        // Killed during the stop: let the body fall.
-                        foreach (var part in c.ragdoll.parts)
-                            if (part != null && part.physicBody != null && part.physicBody.rigidBody != null)
-                                part.physicBody.rigidBody.isKinematic = false;
-                    }
-                    else if (pair.Value.brainStopped && c.brain != null && c.data != null) c.brain.Load(c.data.brainId);
+                    RestoreAnimators(pair.Value);
+                    bool alive = !c.isKilled && c.gameObject.activeInHierarchy;
+                    Thaw(pair.Value, false);
+                    if (alive && pair.Value.brainStopped && c.brain != null && c.data != null) c.brain.Load(c.data.brainId);
                 }
                 catch (Exception e) { Debug.LogException(e); }
             }
 
             foreach (var f in items.Values)
-                try { Thaw(f); } catch (Exception e) { Debug.LogException(e); }
+                try { Thaw(f, true); } catch (Exception e) { Debug.LogException(e); }
 
             creatures.Clear();
             items.Clear();
